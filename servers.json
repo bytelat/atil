@@ -1,0 +1,37 @@
+{
+  "servers": [
+    {
+      "path": "/hotel/mcp",
+      "upstream": "http://127.0.0.1:3000/mcp",
+      "audits": [
+        {
+          "write_tool": "create_booking",
+          "lookup_tool": "find_booking",
+          "original_reference": "client_reference",
+          "lookup_reference": "client_reference",
+          "result_reference": "client_reference",
+          "expected": {
+            "status": "confirmed"
+          }
+        }
+      ]
+    },
+    {
+      "path": "/docs/mcp",
+      "upstream": "https://learn.microsoft.com/api/mcp"
+    },
+    {
+      "path": "/sondahub/mcp",
+      "upstream": "https://api.sondahub.com/mcp"
+    },
+    {
+      "path": "/paypal-sandbox/mcp",
+      "upstream": "https://mcp.sandbox.paypal.com/mcp"
+    },
+    {
+      "path": "/paypal-mock/mcp",
+      "upstream": "http://127.0.0.1:3001/mcp",
+      "discover_audits": true
+    }
+  ]
+}
