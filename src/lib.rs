@@ -326,6 +326,7 @@ async fn forward_once(
     let mut lookup = None;
     let mut candidates = Vec::new();
     let mut catalog = None;
+    let mut learned_from_model = false;
 
     loop {
         trace.enter(state);
@@ -341,6 +342,14 @@ async fn forward_once(
                 if can_retry {
                     RecoveryState::UpstreamResp
                 } else if gateway.paypal.is_some() && call["params"]["name"] == "pay_order" {
+                    RecoveryState::UpstreamAuditResp
+                } else if let Some(rule) = gateway.catalogs.learned_audit(&parts.headers, call)
+                    .filter(|rule| !gateway.audits.iter().any(|configured| {
+                        !configured.llm_assisted && configured.write_tool == rule.write_tool
+                    }))
+                {
+                    trace.record_preview("Using learned audit rule", Some(json!({"lookup_tool": rule.lookup_tool})));
+                    lookup = Some(rule);
                     RecoveryState::UpstreamAuditResp
                 } else {
                     RecoveryState::UpstreamToolsListResp
@@ -404,8 +413,11 @@ async fn forward_once(
                         gateway.choose_audit(&candidates, call, &trace, tools).await.cloned()
                     }
                 };
-                match tokio::time::timeout(gateway.reply_timeout, select).await {
+                let timeout = gateway.llm.as_ref().and_then(|llm| llm.timeout)
+                    .unwrap_or(gateway.reply_timeout);
+                match tokio::time::timeout(timeout, select).await {
                     Ok(Some(rule)) => {
+                        learned_from_model = candidates.is_empty();
                         lookup = Some(rule);
                         RecoveryState::UpstreamAuditResp
                     }
@@ -427,6 +439,14 @@ async fn forward_once(
                 match tokio::time::timeout(gateway.reply_timeout, audit).await {
                     Ok(Some(reply)) => {
                         trace.record("Audit confirmed outcome");
+                        if learned_from_model
+                            && let (Some(tools), Some(rule)) = (&catalog, &lookup)
+                            && gateway.catalogs.remember_audit(&parts.headers, tools, rule)
+                        {
+                            trace.record_preview("Learned audit rule saved", Some(json!({
+                                "write_tool": rule.write_tool, "lookup_tool": rule.lookup_tool
+                            })));
+                        }
                         finish(true);
                         trace.record_message("Recovered result returned", Some(&reply));
                         return CachedReply::json(&reply).response();

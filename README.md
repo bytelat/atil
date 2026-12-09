@@ -34,6 +34,8 @@ This initial slice assumes a trusted local client and an upstream that returns J
 
 ## Live activity dashboard
 
+With `ATIL_DASHBOARD_PARAMS=1`, hover or focus the ATIL → LLM arrow to inspect the Chat Completions request body and provider hostname. The preview uses the same credential redaction and 8 KiB context limit as other message previews. HTTP authorization headers stay out of the activity feed.
+
 Open `http://127.0.0.1:8080/dashboard` while ATIL runs. It refreshes once a second and shows a collapsible message sequence chart for recent forwarding, timeout, retry, LLM selection, and audit events. ATIL keeps up to 500 events in memory with tool names, route paths, upstream URLs without query strings or credentials, and the peer IP observed on upstream replies. Hover or focus an arrow to inspect a redacted message preview. By default, ATIL leaves argument values, provider payloads, full prompts, and credentials out of the activity log. Start with `ATIL_DASHBOARD_PARAMS=1` to show tool argument values, MCP content blocks, and structured results on request and reply arrows for new calls. Named credential fields are still redacted, and each value preview is capped at 8 KiB. Plain text is displayed as sent and can contain sensitive information. Use this setting with test data and private dashboard access. The dashboard shares the gateway listener and its trusted-local deployment assumptions.
 
 ## PayPal Sandbox reply-loss demo
@@ -47,17 +49,18 @@ Start with `ATIL_PAYPAL_DROP_NEXT_REPLY=1` to discard the reply to the next `pay
 Run the mock and ATIL from the repo in separate terminals:
 
 ```sh
-ATIL_PAYPAL_MOCK_DROP_FIRST_REPLY=1 cargo run --bin paypal-mock
+ATIL_PAYPAL_MOCK_DROP_REPLIES=2 cargo run --bin paypal-mock
 cargo run --bin atil
 ```
 
-The mock listens at `http://127.0.0.1:3001/mcp`. Point a Streamable HTTP MCP client at ATIL's `http://127.0.0.1:8080/paypal-mock/mcp`. Set `ATIL_LLM_URL` to your provider's Chat Completions endpoint, `ATIL_LLM_MODEL` to its model name, and `ATIL_LLM_API_KEY` if required before starting ATIL.
+The mock listens at `http://127.0.0.1:3001/mcp`. Point a Streamable HTTP MCP client at ATIL's `http://127.0.0.1:8080/paypal-mock/mcp`. Set `ATIL_LLM_URL` to your provider's Chat Completions endpoint, `ATIL_LLM_MODEL` to its model name, and `ATIL_LLM_API_KEY` if required before starting ATIL. Set `ATIL_LLM_TIMEOUT_MS` to give the model its own deadline. If omitted, it uses `ATIL_TIMEOUT_MS`.
 
 1. Call `create_order` with `{"currency":"USD","items":[{"name":"Demo item","quantity":2,"unit_price":12.50}]}`. The order reply shows a total of USD 25.00 in `structuredContent.purchase_units[0].amount`.
 2. Pass the returned `structuredContent.id` as `order_id` to `mock_approve_order` to simulate buyer approval.
-3. Call `pay_order` with the same `order_id`. The mock commits the first capture in memory and withholds its reply. ATIL times out and sends the MCP catalog, write tool name, and available reference field names to the LLM. ATIL validates the proposed read-only lookup against the catalog and uses the original order ID locally to audit the capture. Expand the `pay_order` trace at `/dashboard` to see `LLMReply` and the audit. If no model is configured or its proposal is unusable, ATIL returns an unresolved outcome.
+3. Call `pay_order` with the same `order_id`. The mock commits the capture in memory and withholds its reply. ATIL times out and sends the MCP catalog, write tool name, and available reference field names to the LLM. ATIL validates the proposed read-only lookup against the catalog and uses the original order ID locally to audit the capture. Expand the `pay_order` trace at `/dashboard` to see `LLMReply` and the audit. If no model is configured or its proposal is unusable, ATIL returns an unresolved outcome.
+4. Repeat with a new order and new JSON-RPC request IDs in the same MCP session. The mock withholds this reply too. After the first audit confirms the write, ATIL stores the learned audit rule with the upstream catalog. The second request reuses that rule and goes directly to the audit. Look for **Learned audit rule saved** in the first trace and **Using learned audit rule** in the second.
 
-The mock route enables `discover_audits` in `servers.json`. Enable this option only for trusted upstreams whose tool descriptions, read-only annotations, and output schemas you rely on. Discovery evaluates a proposal for the current request and leaves configured audit rules intact.
+The mock route enables `discover_audits` in `servers.json`. Enable this option only for trusted upstreams whose tool descriptions, read-only annotations, and output schemas you rely on. A learned rule stores the lookup and field mapping in memory for the same upstream route, MCP session, protocol version, and authorization scope. The catalog TTL limits reuse to five minutes, and replacing the catalog, reloading the routes, or restarting ATIL clears the rule.
 
 The mock implements a small PayPal-style subset for test orders. It includes `create_order`, `get_order`, and `pay_order` with documented order fields. The preapproved order `MOCKORDER0001` represents $1 USD in test data. Use the mock-only `mock_approve_order` tool to approve a newly created order. Restart the mock to reset its in-memory orders and rearm the reply drop. It requires no credentials and makes no calls to PayPal.
 

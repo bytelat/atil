@@ -84,6 +84,28 @@ impl Trace {
         self.record_preview(phase, message.map(|message| self.preview(message)));
     }
 
+    pub(crate) fn record_llm_request(
+        &self, phase: &'static str, provider: Option<&str>, body: &Value, context: &Value,
+    ) {
+        let mut preview = json!({
+            "provider": provider,
+            "model": body["model"],
+            "write_tool": context["write_tool"],
+            "catalog_tools": context["tool_catalog"].as_array().map_or(0, Vec::len)
+        });
+        if self.flow.show_params {
+            let context = dashboard_values(context);
+            preview["request"] = json!({
+                "model": body["model"],
+                "messages": [
+                    body["messages"][0],
+                    {"role": "user", "content": context.to_string()}
+                ]
+            });
+        }
+        self.record_preview(phase, Some(preview));
+    }
+
     pub(crate) fn preview(&self, message: &Value) -> Value {
         let mut preview = message_preview(message);
         if !self.flow.show_params {
@@ -301,7 +323,10 @@ fn render_message(html: &mut String, event: &Event, step_index: usize) {
         "Upstream reply received" | "Retry recovered result" | "Audit lookup reply received" | "Recovery catalog received" | "PayPal order audit received" => (3, 2),
         "Response returned" | "Recovered result returned" | "Outcome unresolved" => (2, 1),
         "LLM lookup selection started" | "LLM audit discovery started" => (2, 4),
-        "LLM selected approved lookup" | "LLM audit proposal validated" => (4, 2),
+        "LLM selected approved lookup" | "LLM audit proposal validated" | "LLM audit proposal rejected"
+        | "LLM found no audit" | "LLM reply did not match the audit proposal format"
+        | "LLM endpoint returned an error" | "LLM response was not valid JSON"
+        | "LLM response had no message content" => (4, 2),
         _ => (2, 2),
     };
     let (start, end, direction) = if from == to {

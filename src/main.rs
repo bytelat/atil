@@ -16,7 +16,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let routes = if config_path.is_some() || env::var_os("ATIL_UPSTREAM").is_none() {
         let path = config_path.unwrap_or_else(|| PathBuf::from("servers.json"));
         let llm = match env::var("ATIL_LLM_URL") {
-            Ok(url) => Some(Llm::new(url.parse()?, env::var("ATIL_LLM_MODEL")?, env::var("ATIL_LLM_API_KEY").ok())),
+            Ok(url) => {
+                let mut llm = Llm::new(url.parse()?, env::var("ATIL_LLM_MODEL")?, env::var("ATIL_LLM_API_KEY").ok());
+                match env::var("ATIL_LLM_TIMEOUT_MS") {
+                    Ok(value) => llm = llm.with_timeout(Duration::from_millis(value.parse()?)),
+                    Err(env::VarError::NotPresent) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                Some(llm)
+            }
             Err(env::VarError::NotPresent) => None,
             Err(error) => return Err(error.into()),
         };

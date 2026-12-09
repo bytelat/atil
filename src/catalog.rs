@@ -7,7 +7,7 @@ use std::{
 use axum::http::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 
-use crate::{Gateway, flow::Trace, next_retry_id};
+use crate::{AuditRule, Gateway, flow::Trace, next_retry_id};
 
 const TTL: Duration = Duration::from_secs(300);
 const MAX_SESSIONS: usize = 128;
@@ -38,22 +38,51 @@ impl Scope {
 struct Entry {
     saved: Instant,
     tools: Arc<[Value]>,
+    learned_audits: HashMap<String, AuditRule>,
 }
 
 impl Catalogs {
-    pub(crate) fn save(&self, headers: &HeaderMap, tools: Vec<Value>) {
+    pub(crate) fn save(&self, headers: &HeaderMap, tools: Vec<Value>) -> Arc<[Value]> {
+        let tools: Arc<[Value]> = tools.into();
         let mut entries = self.entries.lock().expect("catalog lock poisoned");
         entries.retain(|_, entry| entry.saved.elapsed() < TTL);
         let scope = Scope::from_headers(headers);
         if entries.len() < MAX_SESSIONS || entries.contains_key(&scope) {
-            entries.insert(scope, Entry { saved: Instant::now(), tools: tools.into() });
+            entries.insert(scope, Entry {
+                saved: Instant::now(), tools: tools.clone(), learned_audits: HashMap::new(),
+            });
         }
+        tools
     }
 
     fn fresh(&self, headers: &HeaderMap) -> Option<Arc<[Value]>> {
         let entries = self.entries.lock().expect("catalog lock poisoned");
         let entry = entries.get(&Scope::from_headers(headers))?;
         (entry.saved.elapsed() < TTL).then(|| entry.tools.clone())
+    }
+
+    pub(crate) fn learned_audit(&self, headers: &HeaderMap, call: &Value) -> Option<AuditRule> {
+        let tool = call["params"]["name"].as_str()?;
+        let entries = self.entries.lock().expect("catalog lock poisoned");
+        let entry = entries.get(&Scope::from_headers(headers))?;
+        let rule = entry.learned_audits.get(tool)?;
+        if entry.saved.elapsed() >= TTL || !call["params"]["arguments"][&rule.original_reference]
+            .as_str().is_some_and(|reference| !reference.is_empty()) {
+            return None;
+        }
+        Some(rule.clone())
+    }
+
+    pub(crate) fn remember_audit(&self, headers: &HeaderMap, tools: &Arc<[Value]>, rule: &AuditRule) -> bool {
+        let mut entries = self.entries.lock().expect("catalog lock poisoned");
+        let Some(entry) = entries.get_mut(&Scope::from_headers(headers)) else { return false };
+        if entry.saved.elapsed() >= TTL || !Arc::ptr_eq(&entry.tools, tools)
+            || !entry.tools.iter().any(|tool| tool["name"] == rule.write_tool)
+        {
+            return false;
+        }
+        entry.learned_audits.insert(rule.write_tool.clone(), rule.clone());
+        true
     }
 
     pub(crate) fn invalidate(&self, headers: &HeaderMap) {
@@ -88,10 +117,7 @@ impl Gateway {
             trace.record_message("Recovery catalog received", Some(&reply));
             tools.extend(reply["result"]["tools"].as_array()?.iter().cloned());
             match reply["result"].get("nextCursor") {
-                None => {
-                    self.catalogs.save(headers, tools.clone());
-                    return Some(tools.into());
-                }
+                None => return Some(self.catalogs.save(headers, tools)),
                 Some(value) => {
                     let next = value.as_str()?.to_owned();
                     if !seen.insert(next.clone()) {
